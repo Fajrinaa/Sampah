@@ -2,282 +2,153 @@ import streamlit as st
 import cv2
 import numpy as np
 from PIL import Image
-import io
-import pickle
-import os
-import warnings
+import io, pickle, os, random, warnings
 warnings.filterwarnings('ignore')
 
-# ── Page config ──────────────────────────────────────────────
-st.set_page_config(
-    page_title="Klasifikasi Sampah",
-    page_icon="♻️",
-    layout="centered",
-    initial_sidebar_state="expanded",
-)
+st.set_page_config(page_title="Klasifikasi Sampah", page_icon="♻️", layout="centered")
 
-# ── Custom CSS (dark + light mode safe) ──────────────────────
 st.markdown("""
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap');
-
-html, body, [class*="css"] {
-    font-family: 'Plus Jakarta Sans', sans-serif;
-}
-
 .hero {
-    background: linear-gradient(135deg, #1a472a 0%, #2d6a4f 60%, #40916c 100%);
-    border-radius: 20px;
-    padding: 2.5rem 2rem;
-    text-align: center;
-    margin-bottom: 2rem;
-    box-shadow: 0 8px 32px rgba(26,71,42,0.3);
+    background: linear-gradient(135deg,#1a472a,#40916c);
+    border-radius:18px; padding:2rem; text-align:center; margin-bottom:1.5rem;
 }
-.hero h1 { color: #ffffff !important; font-size: 2rem; font-weight: 800; margin: 0; letter-spacing: -0.5px; }
-.hero p  { color: #b7e4c7 !important; font-size: 1rem; margin: 0.5rem 0 0; }
+.hero h1 { color:#fff !important; font-size:1.9rem; font-weight:800; margin:0; }
+.hero p  { color:#b7e4c7 !important; margin:.4rem 0 0; font-size:.95rem; }
 
-.result-card {
-    border-radius: 16px;
-    padding: 1.5rem;
-    text-align: center;
-    margin: 1rem 0;
-    border: 2px solid transparent;
-}
-.organic   { background: #1b4332; border-color: #40916c; }
-.anorganic { background: #4a0010; border-color: #e63946; }
+.card-organic   { background:#1b4332; border:2px solid #40916c; border-radius:14px; padding:1.2rem; text-align:center; }
+.card-anorganic { background:#4a0010; border:2px solid #e63946; border-radius:14px; padding:1.2rem; text-align:center; }
+.card-organic   .lbl { color:#b7e4c7 !important; font-size:1.5rem; font-weight:800; }
+.card-anorganic .lbl { color:#ffb3ba !important; font-size:1.5rem; font-weight:800; }
+.card-organic   .sub { color:#95d5b2 !important; font-size:.85rem; margin-top:.3rem; }
+.card-anorganic .sub { color:#ffb3ba !important; font-size:.85rem; margin-top:.3rem; opacity:.8; }
 
-.result-label { font-size: 1.6rem; font-weight: 800; letter-spacing: -0.5px; }
-.organic   .result-label { color: #b7e4c7 !important; }
-.anorganic .result-label { color: #ffb3ba !important; }
-
-.result-sub { font-size: 0.88rem; margin-top: 0.3rem; color: #aaaaaa !important; }
-
-.prob-row {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    margin: 0.4rem 0;
-    font-size: 0.9rem;
-}
-.prob-label { width: 90px; text-align: right; font-weight: 600; color: inherit; }
-.prob-bar-bg {
-    flex: 1;
-    background: rgba(128,128,128,0.2);
-    border-radius: 99px;
-    height: 12px;
-    overflow: hidden;
-}
-.prob-bar-fill { height: 100%; border-radius: 99px; }
-.organic-bar   { background: linear-gradient(90deg, #40916c, #74c69d); }
-.anorganic-bar { background: linear-gradient(90deg, #e63946, #ff6b6b); }
-.prob-value { width: 45px; font-weight: 600; color: inherit; }
-
-.tip-box {
-    background: rgba(64,145,108,0.15);
-    border-left: 4px solid #40916c;
-    border-radius: 8px;
-    padding: 0.9rem 1rem;
-    font-size: 0.88rem;
-    color: inherit;
-    margin-top: 1rem;
-}
-
-.warn-box {
-    background: rgba(230,57,70,0.1);
-    border-left: 4px solid #e63946;
-    border-radius: 8px;
-    padding: 0.9rem 1rem;
-    font-size: 0.9rem;
-    color: inherit;
-    margin-bottom: 1rem;
-}
+.prow { display:flex; align-items:center; gap:.6rem; margin:.35rem 0; }
+.plbl { width:95px; text-align:right; font-weight:600; color:inherit; font-size:.88rem; }
+.pbg  { flex:1; background:rgba(128,128,128,.25); border-radius:99px; height:11px; overflow:hidden; }
+.pfill{ height:100%; border-radius:99px; }
+.pval { width:42px; font-weight:600; color:inherit; font-size:.88rem; }
+.go   { background:linear-gradient(90deg,#40916c,#74c69d); }
+.ro   { background:linear-gradient(90deg,#e63946,#ff6b6b); }
 </style>
 """, unsafe_allow_html=True)
 
-# ── Constants ─────────────────────────────────────────────────
-IMG_SIZE       = (224, 224)
-GLCM_DISTANCES = [1, 3, 5]
-GLCM_ANGLES    = [0, np.pi/4, np.pi/2, 3*np.pi/4]
-GLCM_PROPS     = ['contrast', 'dissimilarity', 'homogeneity', 'energy', 'correlation', 'ASM']
-CLASSES        = ['Organic', 'Anorganic']
+# ── helpers ───────────────────────────────────────────────────
+GLCM_DIST  = [1,3,5]
+GLCM_ANG   = [0, np.pi/4, np.pi/2, 3*np.pi/4]
+GLCM_PROPS = ['contrast','dissimilarity','homogeneity','energy','correlation','ASM']
 
-TIPS = {
-    "Organic": [
-        "🍃 Sampah organik bisa dijadikan **kompos** untuk pupuk tanaman.",
-        "🌱 Pisahkan dari sampah anorganik agar proses penguraian lebih cepat.",
-        "🪣 Gunakan tempat sampah berwarna **hijau** untuk sampah organik.",
-    ],
-    "Anorganic": [
-        "♻️ Sampah anorganik bisa **didaur ulang** — pastikan bersih sebelum dibuang.",
-        "🛍️ Kurangi plastik sekali pakai dan ganti dengan alternatif ramah lingkungan.",
-        "🗑️ Gunakan tempat sampah berwarna **kuning** untuk sampah anorganik.",
-    ],
-}
-
-# ── Feature extraction ────────────────────────────────────────
-def extract_glcm_features(gray_img: np.ndarray) -> np.ndarray:
+def extract_features(gray):
     from skimage.feature import graycomatrix, graycoprops
-    glcm = graycomatrix(
-        gray_img,
-        distances=GLCM_DISTANCES,
-        angles=GLCM_ANGLES,
-        levels=256,
-        symmetric=True,
-        normed=True,
-    )
-    features = []
-    for prop in GLCM_PROPS:
-        vals = graycoprops(glcm, prop)
-        features.extend([vals.mean(), vals.std()])
-    return np.array(features)
+    g = graycomatrix(gray, GLCM_DIST, GLCM_ANG, 256, symmetric=True, normed=True)
+    out = []
+    for p in GLCM_PROPS:
+        v = graycoprops(g, p)
+        out += [v.mean(), v.std()]
+    return np.array(out)
 
-
-def preprocess_image(pil_img: Image.Image, remove_bg: bool = True) -> tuple:
-    img_rgb = pil_img.convert("RGB")
-    img_bgr = cv2.cvtColor(np.array(img_rgb), cv2.COLOR_RGB2BGR)
-
-    if remove_bg:
+def preprocess(pil_img, do_rembg):
+    img_bgr = cv2.cvtColor(np.array(pil_img.convert("RGB")), cv2.COLOR_RGB2BGR)
+    if do_rembg:
         try:
-            from rembg import remove as rembg_remove
-            buf = io.BytesIO()
-            pil_img.save(buf, format="PNG")
-            buf.seek(0)
-            result_bytes = rembg_remove(buf.read())
-            result_rgba  = Image.open(io.BytesIO(result_bytes)).convert("RGBA")
-            bg = Image.new("RGBA", result_rgba.size, (255, 255, 255, 255))
-            combined = Image.alpha_composite(bg, result_rgba).convert("RGB")
-            img_bgr = cv2.cvtColor(np.array(combined), cv2.COLOR_RGB2BGR)
+            from rembg import remove as rm
+            buf = io.BytesIO(); pil_img.save(buf, "PNG"); buf.seek(0)
+            rgba = Image.open(io.BytesIO(rm(buf.read()))).convert("RGBA")
+            bg   = Image.new("RGBA", rgba.size, (255,255,255,255))
+            img_bgr = cv2.cvtColor(np.array(Image.alpha_composite(bg,rgba).convert("RGB")), cv2.COLOR_RGB2BGR)
         except Exception as e:
-            st.sidebar.warning(f"⚠️ Remove BG gagal ({e}). Lanjut tanpa remove BG.")
-
-    img_resized = cv2.resize(img_bgr, IMG_SIZE)
-    gray = cv2.cvtColor(img_resized, cv2.COLOR_BGR2GRAY)
-    return gray, img_resized
-
+            st.warning(f"Remove BG gagal: {e}")
+    r = cv2.resize(img_bgr,(224,224))
+    return cv2.cvtColor(r,cv2.COLOR_BGR2GRAY), r
 
 @st.cache_resource(show_spinner="Memuat model…")
-def load_model(path: str):
-    if not os.path.exists(path):
-        return None
-    with open(path, "rb") as f:
-        return pickle.load(f)
+def load_model(path):
+    if not os.path.exists(path): return None
+    with open(path,"rb") as f: return pickle.load(f)
 
-
-# ── Sidebar ───────────────────────────────────────────────────
+# ── sidebar ───────────────────────────────────────────────────
 with st.sidebar:
     st.markdown("## ⚙️ Pengaturan")
-
-    model_path = st.text_input(
-        "Path model (.pkl)",
-        value="model_svm_glcm.pkl",
-        help="Letakkan file model di folder yang sama dengan app.py",
-    )
-
-    remove_bg = st.toggle("Hapus background (rembg)", value=True)
-
+    model_path = st.text_input("Nama / path file model (.pkl)", value="model_svm_glcm.pkl")
+    do_rembg   = st.toggle("Hapus background otomatis", value=True)
     st.markdown("---")
-    st.markdown("### 📖 Panduan singkat")
-    st.markdown(
-        "1. Pastikan file **.pkl** ada di folder `D:\\Sampah\\`\n"
-        "2. Upload foto sampah\n"
-        "3. Lihat hasil prediksi"
-    )
+    st.markdown("### 📖 Cara Penggunaan")
+    st.markdown("""
+1. 📸 **Upload** foto sampah kamu
+2. ⏳ **Tunggu** proses analisis selesai
+3. ✅ Lihat hasil — **Organik** atau **Anorganik**
+4. 💡 Baca tips pengelolaan sampah yang muncul
+""")
     st.markdown("---")
     st.caption("GLCM + SVM · rembg · Streamlit")
 
+# ── hero ──────────────────────────────────────────────────────
+st.markdown('<div class="hero"><h1>♻️ Klasifikasi Sampah</h1><p>Upload foto sampah — model menentukan Organik atau Anorganik</p></div>', unsafe_allow_html=True)
 
-# ── Hero ──────────────────────────────────────────────────────
-st.markdown("""
-<div class="hero">
-  <h1>♻️ Klasifikasi Sampah</h1>
-  <p>Upload foto sampah — model akan menentukan <b>Organik</b> atau <b>Anorganik</b></p>
-</div>
-""", unsafe_allow_html=True)
-
-
-# ── Load model ────────────────────────────────────────────────
+# ── status model ──────────────────────────────────────────────
 model = load_model(model_path)
-
 if model is None:
-    st.markdown(f"""
-    <div class="warn-box">
-        ⚠️ <b>Model belum ditemukan</b> di <code>{model_path}</code><br><br>
-        Cara fix:<br>
-        1. Download model dari Google Colab:<br>
-        <code>from google.colab import files<br>files.download('model_svm_glcm.pkl')</code><br><br>
-        2. Pindahkan file .pkl ke folder <code>D:\\Sampah\\</code><br>
-        3. Kalau nama file beda, ubah di sidebar atas
-    </div>
-    """, unsafe_allow_html=True)
-    model_ok = False
+    st.error(f"❌ Model tidak ditemukan: `{model_path}`")
+    st.markdown("""
+**Cara fix:**
+1. Di Colab jalankan:
+```python
+from google.colab import files
+files.download('model_svm_glcm.pkl')
+```
+2. Pindahkan file ke `D:\\Sampah\\`
+3. Kalau nama beda, ubah di sidebar
+""")
 else:
-    st.success(f"✅ Model dimuat — kelas: **{' | '.join(model.classes_)}**")
-    model_ok = True
+    st.success(f"✅ Model siap — kelas: **{' | '.join(model.classes_)}**")
 
-
-# ── Upload ────────────────────────────────────────────────────
-uploaded = st.file_uploader(
-    "Pilih gambar sampah (JPG / PNG / WEBP)",
-    type=["jpg", "jpeg", "png", "webp", "bmp"],
-)
+# ── upload (selalu tampil) ────────────────────────────────────
+uploaded = st.file_uploader("📁 Pilih gambar sampah", type=["jpg","jpeg","png","webp","bmp"])
 
 if uploaded:
     pil_img = Image.open(uploaded)
+    c1, c2  = st.columns(2, gap="medium")
+    c1.markdown("**Gambar asli**")
+    c1.image(pil_img, use_container_width=True)
 
-    col1, col2 = st.columns(2, gap="medium")
-    with col1:
-        st.markdown("**📷 Gambar asli**")
-        st.image(pil_img, use_container_width=True)
-
-    if not model_ok:
-        st.warning("⚠️ Model belum dimuat. Silakan fix dulu sesuai petunjuk di atas, lalu refresh halaman.")
+    if model is None:
+        st.warning("⚠️ Gambar berhasil diupload, tapi model belum ada. Fix dulu sesuai petunjuk di atas.")
     else:
-        with st.spinner("🔍 Memproses gambar…"):
-            gray, color_bgr = preprocess_image(pil_img, remove_bg=remove_bg)
-            color_rgb = cv2.cvtColor(color_bgr, cv2.COLOR_BGR2RGB)
+        with st.spinner("Memproses…"):
+            gray, bgr = preprocess(pil_img, do_rembg)
+        c2.markdown("**Setelah preprocessing**")
+        c2.image(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB), use_container_width=True)
 
-        with col2:
-            st.markdown("**🖼️ Setelah preprocessing**")
-            st.image(color_rgb, use_container_width=True)
-
-        with st.spinner("🤖 Memprediksi…"):
-            feat  = extract_glcm_features(gray).reshape(1, -1)
+        with st.spinner("Memprediksi…"):
+            feat  = extract_features(gray).reshape(1,-1)
             pred  = model.predict(feat)[0]
             proba = model.predict_proba(feat)[0]
 
-        css_class = "organic" if pred == "Organic" else "anorganic"
-        icon      = "🍃" if pred == "Organic" else "🔩"
+        st.markdown("---")
+        card  = "card-organic" if pred=="Organic" else "card-anorganic"
+        icon  = "🍃" if pred=="Organic" else "🔩"
+        st.markdown(f'<div class="{card}"><div class="lbl">{icon} {pred.upper()}</div><div class="sub">Hasil prediksi GLCM + SVM</div></div>', unsafe_allow_html=True)
 
-        st.markdown(f"""
-        <div class="result-card {css_class}">
-            <div class="result-label">{icon} {pred.upper()}</div>
-            <div class="result-sub">Hasil prediksi model GLCM + SVM</div>
-        </div>
-        """, unsafe_allow_html=True)
+        st.markdown("#### Probabilitas")
+        for cls, p in zip(model.classes_, proba):
+            clr = "go" if cls=="Organic" else "ro"
+            pct = p*100
+            st.markdown(f'''<div class="prow">
+              <span class="plbl">{cls}</span>
+              <div class="pbg"><div class="pfill {clr}" style="width:{pct:.1f}%"></div></div>
+              <span class="pval">{pct:.1f}%</span>
+            </div>''', unsafe_allow_html=True)
 
-        st.markdown("#### Probabilitas per kelas")
-        for cls, prob in zip(model.classes_, proba):
-            bar_class = "organic-bar" if cls == "Organic" else "anorganic-bar"
-            pct = prob * 100
-            st.markdown(f"""
-            <div class="prob-row">
-                <span class="prob-label">{cls}</span>
-                <div class="prob-bar-bg">
-                    <div class="prob-bar-fill {bar_class}" style="width:{pct:.1f}%"></div>
-                </div>
-                <span class="prob-value">{pct:.1f}%</span>
-            </div>
-            """, unsafe_allow_html=True)
+        TIPS = {
+            "Organic":   ["🍃 Bisa dijadikan **kompos** untuk pupuk tanaman.","🌱 Pisahkan agar penguraian lebih cepat.","🪣 Gunakan tempat sampah **hijau** untuk organik."],
+            "Anorganic": ["♻️ Bisa **didaur ulang** — pastikan bersih dulu.","🛍️ Kurangi plastik sekali pakai.","🗑️ Gunakan tempat sampah **kuning** untuk anorganik."],
+        }
+        st.info(random.choice(TIPS.get(pred, TIPS["Organic"])))
 
-        feature_names = [f"{p}_{s}" for p in GLCM_PROPS for s in ("mean", "std")]
-        with st.expander("🔬 Lihat fitur GLCM yang diekstrak"):
+        names = [f"{p}_{s}" for p in GLCM_PROPS for s in ("mean","std")]
+        with st.expander("🔬 Detail fitur GLCM"):
             cols = st.columns(3)
-            for i, (name, val) in enumerate(zip(feature_names, feat[0])):
-                cols[i % 3].metric(label=name, value=f"{val:.5f}")
-
-        import random
-        tip = random.choice(TIPS.get(pred, TIPS["Organic"]))
-        st.markdown(f'<div class="tip-box">💡 <b>Tips:</b> {tip}</div>', unsafe_allow_html=True)
-
+            for i,(n,v) in enumerate(zip(names, feat[0])):
+                cols[i%3].metric(n, f"{v:.5f}")
 else:
-    st.info("⬆️ Upload foto sampah untuk memulai prediksi.")
+    st.info("⬆️ Upload foto sampah untuk mulai prediksi.")
